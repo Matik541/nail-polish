@@ -23,6 +23,8 @@ export interface Polish {
   brand?: string;
   /** Numer / kod odcienia z buteleczki, np. "162" */
   code?: string;
+  /** Kod kreskowy z opakowania (np. EAN-13) */
+  barcode?: string;
   type: PolishType;
   /** Kolor w formacie #rrggbb (dla baz/topów opcjonalny) */
   hex?: string;
@@ -31,10 +33,16 @@ export interface Polish {
   finish?: Finish;
   notes?: string;
   favorite?: boolean;
+  /** Liczba sztuk / kopii tego samego lakieru (domyślnie 1) */
+  quantity?: number;
   /** Skompresowane zdjęcie (JPEG) */
   photo?: Blob;
   createdAt: number;
   updatedAt: number;
+}
+
+export function polishQuantity(p: Pick<Polish, "quantity">): number {
+  return Math.max(1, Math.floor(p.quantity ?? 1));
 }
 
 export const TYPE_LABELS: Record<PolishType, string> = {
@@ -70,3 +78,19 @@ export const DEFAULT_SETTINGS: Settings = {
   cols: 6,
   layerNames: ["Topy", "Bazy", "Kolory ciepłe", "Kolory zimne"],
 };
+
+export type ServerPolishMeta = Omit<Polish, "photo"> & {
+  hasPhoto?: boolean;
+};
+
+export interface ServerStoreData {
+  version: 1;
+  updatedAt: number;
+  settings: Settings;
+  settingsUpdatedAt: number;
+  layout: SavedLayout | null;
+  layoutUpdatedAt: number;
+  polishes: ServerPolishMeta[];
+  /** Mapa id -> timestamp usunięcia (tombstones) */
+  deleted: Record<string, number>;
+}
