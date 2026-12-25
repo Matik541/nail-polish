@@ -1,6 +1,4 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
-.key 
-.key.pub
 
 # dependencies
 /node_modules
@@ -45,3 +43,5 @@ next-env.d.ts
 
 # local sync data
 /data/
+*.key
+*.key.pub
