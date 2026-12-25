@@ -13,7 +13,15 @@ export interface SyncStateInput {
 }
 
 export type ServerStatus =
-  | { online: true; exists: boolean; count: number; updatedAt: number | null }
+  | {
+      online: true;
+      unauthorized?: false;
+      exists: boolean;
+      count: number;
+      updatedAt: number | null;
+      storage?: "postgres" | "file";
+    }
+  | { online: true; unauthorized: true }
   | { online: false };
 
 export interface SyncStats {
@@ -28,6 +36,7 @@ interface GetSyncResponse {
   exists: boolean;
   data: ServerStoreData | null;
   photoIds: string[];
+  storage?: "postgres" | "file";
 }
 
 interface PostSyncResponse {
@@ -38,7 +47,56 @@ interface PostSyncResponse {
   stats: SyncStats;
 }
 
+const SYNC_TOKEN_KEY = "lakiery-sync-token";
 const PHOTO_CONCURRENCY = 4;
+
+export class SyncAuthError extends Error {
+  constructor(message = "Brak autoryzacji – podaj hasło synchronizacji w Ustawieniach.") {
+    super(message);
+    this.name = "SyncAuthError";
+  }
+}
+
+export function getSyncToken(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return localStorage.getItem(SYNC_TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setSyncToken(token: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) {
+      localStorage.setItem(SYNC_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(SYNC_TOKEN_KEY);
+    }
+  } catch {}
+}
+
+async function apiFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const token = getSyncToken();
+  if (token) {
+    headers.set("Authorization", `Bearer ${encodeURIComponent(token)}`);
+  }
+  const res = await fetch(url, { ...init, headers });
+  if (res.status === 401) {
+    throw new SyncAuthError();
+  }
+  return res;
+}
+
+let chain: Promise<unknown> = Promise.resolve();
+
+function runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+  const run = chain.then(fn, fn);
+  chain = run.catch(() => {});
+  return run;
+}
 
 async function runConcurrent<T>(items: T[], limit: number, fn: (item: T) => Promise<void>) {
   if (!items.length) return;
@@ -77,7 +135,7 @@ export function toServerPayload(input: SyncStateInput): ServerStoreData {
 }
 
 async function uploadPhoto(id: string, blob: Blob): Promise<void> {
-  const res = await fetch(`/api/sync/photo/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/sync/photo/${encodeURIComponent(id)}`, {
     method: "PUT",
     headers: { "Content-Type": blob.type || "image/jpeg" },
     body: blob,
@@ -88,7 +146,7 @@ async function uploadPhoto(id: string, blob: Blob): Promise<void> {
 }
 
 async function downloadPhoto(id: string): Promise<Blob | undefined> {
-  const res = await fetch(`/api/sync/photo/${encodeURIComponent(id)}`, { cache: "no-store" });
+  const res = await apiFetch(`/api/sync/photo/${encodeURIComponent(id)}`, { cache: "no-store" });
   if (res.status === 404) return undefined;
   if (!res.ok) {
     throw new Error(`Błąd pobierania zdjęcia (${res.status}).`);
@@ -98,7 +156,7 @@ async function downloadPhoto(id: string): Promise<Blob | undefined> {
 
 export async function fetchServerStatus(): Promise<ServerStatus> {
   try {
-    const res = await fetch("/api/sync", { cache: "no-store" });
+    const res = await apiFetch("/api/sync", { cache: "no-store" });
     if (!res.ok) return { online: false };
     const json = (await res.json()) as GetSyncResponse;
     return {
@@ -106,19 +164,23 @@ export async function fetchServerStatus(): Promise<ServerStatus> {
       exists: json.exists,
       count: json.data?.polishes.length ?? 0,
       updatedAt: json.data?.updatedAt ?? null,
+      storage: json.storage,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof SyncAuthError) {
+      return { online: true, unauthorized: true };
+    }
     return { online: false };
   }
 }
 
-export async function pushToServer(
+async function pushToServerInner(
   input: SyncStateInput,
   onProgress?: (label: string) => void,
 ): Promise<{ polishesCount: number; photosUploaded: number }> {
   onProgress?.("Wysyłanie danych na serwer…");
   const payload = toServerPayload(input);
-  const res = await fetch("/api/sync", {
+  const res = await apiFetch("/api/sync", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -139,12 +201,19 @@ export async function pushToServer(
   return { polishesCount: input.polishes.length, photosUploaded: done };
 }
 
-export async function pullFromServer(
+export function pushToServer(
+  input: SyncStateInput,
+  onProgress?: (label: string) => void,
+): Promise<{ polishesCount: number; photosUploaded: number }> {
+  return runExclusive(() => pushToServerInner(input, onProgress));
+}
+
+async function pullFromServerInner(
   localPolishes: Polish[],
   onProgress?: (label: string) => void,
 ): Promise<{ polishesCount: number; photosDownloaded: number }> {
   onProgress?.("Pobieranie danych z serwera…");
-  const res = await fetch("/api/sync", { cache: "no-store" });
+  const res = await apiFetch("/api/sync", { cache: "no-store" });
   if (!res.ok) {
     throw new Error(`Nie udało się pobrać danych z serwera (${res.status}).`);
   }
@@ -191,13 +260,28 @@ export async function pullFromServer(
   return { polishesCount: mergedPolishes.length, photosDownloaded: done };
 }
 
-export async function syncWithServer(
+export function pullFromServer(
+  localPolishes: Polish[],
+  onProgress?: (label: string) => void,
+): Promise<{ polishesCount: number; photosDownloaded: number }> {
+  return runExclusive(() => pullFromServerInner(localPolishes, onProgress));
+}
+
+export interface SyncWithServerResult {
+  stats: SyncStats;
+  photosUploaded: number;
+  photosDownloaded: number;
+  applied: boolean;
+}
+
+async function syncWithServerInner(
   input: SyncStateInput,
   onProgress?: (label: string) => void,
-): Promise<{ stats: SyncStats; photosUploaded: number; photosDownloaded: number }> {
+  options?: { shouldApply?: () => boolean },
+): Promise<SyncWithServerResult> {
   onProgress?.("Synchronizowanie danych…");
   const payload = toServerPayload(input);
-  const res = await fetch("/api/sync", {
+  const res = await apiFetch("/api/sync", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -235,6 +319,10 @@ export async function syncWithServer(
     onProgress?.(`Pobieranie zdjęć (${downloaded}/${downloadItems.length})…`);
   });
 
+  if (options?.shouldApply?.() === false) {
+    return { stats, photosUploaded: uploaded, photosDownloaded: downloaded, applied: false };
+  }
+
   const finalPolishes = merged.polishes.map((meta) => {
     if (!meta.hasPhoto) return fromServerMeta(meta, undefined);
     const photo = downloadedPhotos.get(meta.id) ?? localMap.get(meta.id)?.photo;
@@ -252,5 +340,13 @@ export async function syncWithServer(
     syncedAt,
   });
 
-  return { stats, photosUploaded: uploaded, photosDownloaded: downloaded };
+  return { stats, photosUploaded: uploaded, photosDownloaded: downloaded, applied: true };
+}
+
+export function syncWithServer(
+  input: SyncStateInput,
+  onProgress?: (label: string) => void,
+  options?: { shouldApply?: () => boolean },
+): Promise<SyncWithServerResult> {
+  return runExclusive(() => syncWithServerInner(input, onProgress, options));
 }

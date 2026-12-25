@@ -74,10 +74,32 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  rows: 7,
-  cols: 6,
-  layerNames: ["Topy", "Bazy", "Kolory ciepłe", "Kolory zimne"],
+  rows: 6,
+  cols: 7,
+  layerNames: ["Topy", "Bazy", "Kolory (1/2)", "Kolory (2/2)"],
 };
+
+export function normalizeSettings(s: Partial<Settings> | null | undefined): Settings {
+  const merged: Settings = {
+    rows: Number.isFinite(s?.rows) && (s?.rows ?? 0) >= 1 ? Math.floor(s!.rows!) : DEFAULT_SETTINGS.rows,
+    cols: Number.isFinite(s?.cols) && (s?.cols ?? 0) >= 1 ? Math.floor(s!.cols!) : DEFAULT_SETTINGS.cols,
+    layerNames: [
+      s?.layerNames?.[0] ?? DEFAULT_SETTINGS.layerNames[0],
+      s?.layerNames?.[1] ?? DEFAULT_SETTINGS.layerNames[1],
+      s?.layerNames?.[2] ?? DEFAULT_SETTINGS.layerNames[2],
+      s?.layerNames?.[3] ?? DEFAULT_SETTINGS.layerNames[3],
+    ],
+  };
+  if (merged.layerNames[2] === "Kolory ciepłe" && merged.layerNames[3] === "Kolory zimne") {
+    merged.layerNames = [
+      merged.layerNames[0],
+      merged.layerNames[1],
+      DEFAULT_SETTINGS.layerNames[2],
+      DEFAULT_SETTINGS.layerNames[3],
+    ];
+  }
+  return merged;
+}
 
 export type ServerPolishMeta = Omit<Polish, "photo"> & {
   hasPhoto?: boolean;

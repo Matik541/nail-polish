@@ -17,7 +17,7 @@ import {
 import { saveLayout, useStore } from "@/lib/store";
 import { polishQuantity, TYPE_LABELS, type Polish, type Settings } from "@/lib/types";
 
-const LAYER_ICONS = ["✨", "🧴", "🔥", "❄️"];
+const LAYER_ICONS = ["✨", "🧴", "🎨", "🌈"];
 
 const norm = (s: string) =>
   s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ł/g, "l");
@@ -125,8 +125,7 @@ export function Organizer() {
         ) : (
           <>
             <p className="text-sm text-stone-600">
-              🪄 Propozycja algorytmu: topy, bazy, kolory ciepłe (żółte → pomarańcze → czerwienie → róże, potem nude) i zimne (zielenie → błękity → fiolety, potem szarości/biel/czerń). W
-              każdym odcieniu od jasnego do ciemnego. Ułóż lakiery według siatki i zapisz układ – wtedy przy każdym lakierze zobaczysz, gdzie leży.
+              🪄 Propozycja algorytmu: warstwa 1 – topy, warstwa 2 – bazy, warstwy 3 i 4 – jedna wspólna paleta kolorów ułożona tęczowo (czerwienie → pomarańcze → żółcie → zielenie → błękity → fiolety → róże), na końcu neutralne (biel → szarości → czerń). W każdym odcieniu od jasnego do ciemnego, a gradient przechodzi z warstwy 3 prosto do warstwy 4. Ułóż lakiery według siatki i zapisz układ – wtedy przy każdym lakierze zobaczysz, gdzie leży.
             </p>
             <button className="btn-primary w-full sm:w-auto" disabled={!polishes.length} onClick={() => saveLayout(toSavedLayout(proposal, Date.now()))}>
               ✅ Ułożyłem – zapisz ten układ

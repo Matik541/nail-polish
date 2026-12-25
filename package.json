@@ -6,9 +6,11 @@
     "dev": "next dev --hostname 0.0.0.0",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "migrate:data": "node --env-file-if-exists=.env.local scripts/migrate-data-to-postgres.mjs"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "@zxing/library": "^0.23.0",
     "next": "16.5.3",
     "react": "19.3.1",

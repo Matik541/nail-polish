@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { SyncBadge } from "./SyncBadge";
 
 const ITEMS = [
   { href: "/", label: "Kolekcja", icon: "M4 6h16M4 12h16M4 18h10" },
@@ -43,8 +44,18 @@ export function Nav() {
               </Link>
             ))}
           </nav>
+          <div className="ml-auto">
+            <SyncBadge />
+          </div>
         </div>
       </header>
+
+      {/* Telefon: wskaźnik synchronizacji tylko w ważnych stanach */}
+      <div className="pointer-events-none fixed right-3 top-[calc(env(safe-area-inset-top)+0.5rem)] z-40 md:hidden">
+        <div className="pointer-events-auto shadow-sm">
+          <SyncBadge mobileOnlyAlert />
+        </div>
+      </div>
 
       {/* Telefon */}
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-rose-100 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">

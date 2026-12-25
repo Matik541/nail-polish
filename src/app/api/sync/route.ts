@@ -1,5 +1,6 @@
 import { connection } from "next/server";
-import { deletePhoto, isValidId, listPhotoIds, readServerDb, writeServerDb } from "@/lib/server-storage";
+import { isAuthorized, unauthorizedResponse } from "@/lib/server-auth";
+import { deletePhoto, isValidId, listPhotoIds, readServerDb, storageKind, writeServerDb } from "@/lib/server-storage";
 import type { ServerPolishMeta, ServerStoreData } from "@/lib/types";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -22,14 +23,16 @@ function isValidPayload(body: unknown): body is ServerStoreData {
   return Array.isArray(b.polishes) && !!b.settings && typeof b.settings === "object";
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   await connection();
+  if (!isAuthorized(request)) return unauthorizedResponse();
   const data = await readServerDb();
   const photoIds = [...(await listPhotoIds())];
-  return Response.json({ exists: !!data, data, photoIds }, { headers: NO_STORE });
+  return Response.json({ exists: !!data, data, photoIds, storage: storageKind() }, { headers: NO_STORE });
 }
 
 export async function PUT(request: Request) {
+  if (!isAuthorized(request)) return unauthorizedResponse();
   let body: unknown;
   try {
     body = await request.json();
@@ -72,6 +75,7 @@ export async function PUT(request: Request) {
 }
 
 export async function POST(request: Request) {
+  if (!isAuthorized(request)) return unauthorizedResponse();
   let body: unknown;
   try {
     body = await request.json();

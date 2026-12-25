@@ -1,23 +1,19 @@
 /**
  * Algorytm rozkładu lakierów w organizerze.
  *
- * 4 warstwy: [Topy, Bazy, Kolory ciepłe, Kolory zimne], każda ma rows x cols otworów.
+ * 4 warstwy: [Topy, Bazy, Kolory (1/2), Kolory (2/2)], każda ma rows x cols otworów.
  * Każda kopia (quantity > 1) zajmuje osobny otwór – stoi obok siebie.
  *
- * 1. Podział:  top -> warstwa 0, baza -> warstwa 1, kolory -> ciepłe/zimne
- *    (wg ręcznego ustawienia albo automatycznie z "wyniku ciepłości" koloru).
- * 2. Balansowanie: jeśli jedna z warstw kolorów jest przepełniona, a druga ma wolne
- *    miejsca, przenosimy kolory "graniczne" (najbliżej neutralnego, np. beże, szarości,
- *    fiolety-magenty) – nigdy te z ręcznie ustawioną temperaturą.
- *    Analogicznie nadmiar topów może trafić do warstwy baz i odwrotnie.
+ * 1. Podział: warstwa 1 -> topy, warstwa 2 -> bazy, warstwy 3 + 4 -> jedna wspólna
+ *    paleta kolorów (pojemność 2× większa).
+ * 2. Przelew topy <-> bazy: nadmiar topów może trafić do warstwy baz i odwrotnie.
  * 3. Nadmiar, który się nie mieści -> "luzem" (najpierw zostają ulubione i najstarsze).
- * 4. Sortowanie w warstwie tak, by tworzyła się tęcza/gradient:
- *    - ciepłe: żółte -> pomarańczowe -> czerwone -> różowe -> magenta, potem neutralne,
- *    - zimne: zielone -> turkus -> niebieskie -> fiolet, potem szarości/biel/czerń,
- *    - w obrębie odcienia od jasnego do ciemnego.
+ * 4. Sortowanie kolorów w jednej ciągłej tęczy przechodzącej z warstwy 3 do warstwy 4:
+ *    czerwienie -> pomarańcze -> żółcie -> zielenie -> turkus -> błękity -> fiolety -> magenty/róże,
+ *    potem neutralne (biel -> szarości -> czerń), a w obrębie odcienia od jasnego do ciemnego.
  *    Wypełnianie rzędami od lewej do prawej, od góry.
  */
-import { chroma, hexToHsl, warmthScore } from "./color";
+import { chroma, hexToHsl } from "./color";
 import { polishQuantity, type Polish, type SavedLayout, type Settings, type SlotRef } from "./types";
 
 export interface LayerView {
@@ -65,15 +61,15 @@ function expandUnits(list: Polish[]): UnitEntry[] {
   return out;
 }
 
-function colorKey(p: Polish, layer: "warm" | "cool"): [number, number, number] {
+function colorSortKey(p: Polish): [number, number, number] {
   if (!p.hex) return [2, 0, 0];
   const { h, l } = hexToHsl(p.hex);
   const c = chroma(p.hex);
   if (c < 0.1) {
-    // neutralne na końcu: od jasnych do ciemnych
+    // neutralne na końcu: biel -> szarości -> czerń
     return [1, 0, -l];
   }
-  const rotated = layer === "warm" ? (60 - h + 360) % 360 : (h - 75 + 360) % 360;
+  const rotated = (h - 345 + 360) % 360;
   return [0, Math.floor(rotated / HUE_BUCKET), -l];
 }
 
@@ -86,49 +82,26 @@ function textCmp(a: Polish, b: Polish) {
   return (a.brand ?? "").localeCompare(b.brand ?? "", "pl") || a.name.localeCompare(b.name, "pl");
 }
 
+function colorCmp(a: Polish, b: Polish) {
+  return cmpKeys(colorSortKey(a), colorSortKey(b)) || textCmp(a, b);
+}
+
 /** Priorytet pozostania w organizerze: ulubione, potem najstarsze */
 function keepPriority(a: Polish, b: Polish) {
   return Number(!!b.favorite) - Number(!!a.favorite) || a.createdAt - b.createdAt;
-}
-
-function warmth(p: Polish): number {
-  if (p.temperature === "warm") return 1;
-  if (p.temperature === "cool") return -1;
-  return p.hex ? warmthScore(p.hex) - 0.03 : 0;
 }
 
 export function computeOrganizer(polishes: Polish[], settings: Settings): OrganizerResult {
   const capacity = settings.rows * settings.cols;
   const tops: Polish[] = [];
   const bases: Polish[] = [];
-  const warm: Polish[] = [];
-  const cool: Polish[] = [];
+  const colors: Polish[] = [];
 
   for (const p of polishes) {
     if (p.type === "top") tops.push(p);
     else if (p.type === "base") bases.push(p);
-    else if (warmth(p) > 0) warm.push(p);
-    else cool.push(p);
+    else colors.push(p);
   }
-
-  // --- balansowanie kolorów ---
-  const movable = (list: Polish[]) =>
-    list.filter((p) => !p.temperature).sort((a, b) => Math.abs(warmth(a)) - Math.abs(warmth(b)));
-
-  const rebalance = (from: Polish[], to: Polish[]) => {
-    if (countUnits(from) <= capacity || countUnits(to) >= capacity) return;
-    const candidates = movable(from);
-    while (countUnits(from) > capacity && countUnits(to) < capacity && candidates.length) {
-      const p = candidates.shift()!;
-      const idx = from.indexOf(p);
-      if (idx >= 0) {
-        from.splice(idx, 1);
-        to.push(p);
-      }
-    }
-  };
-  rebalance(warm, cool);
-  rebalance(cool, warm);
 
   // --- topy <-> bazy ---
   const spill = (from: Polish[], to: Polish[]) => {
@@ -143,10 +116,10 @@ export function computeOrganizer(polishes: Polish[], settings: Settings): Organi
   const loose: Polish[] = [];
   const looseKeys: string[] = [];
 
-  const placeGroup = (list: Polish[], sortFn: (a: Polish, b: Polish) => number): UnitEntry[] => {
+  const placeGroup = (list: Polish[], sortFn: (a: Polish, b: Polish) => number, cap: number): UnitEntry[] => {
     const keepOrder = [...list].sort(keepPriority);
     const keepCounts = new Map<string, number>();
-    let remaining = capacity;
+    let remaining = cap;
     for (const p of keepOrder) {
       const qty = polishQuantity(p);
       const keep = Math.max(0, Math.min(qty, remaining));
@@ -172,11 +145,15 @@ export function computeOrganizer(polishes: Polish[], settings: Settings): Organi
     return kept;
   };
 
+  const topsUnits = placeGroup(tops, (a, b) => Number(a.type !== "top") - Number(b.type !== "top") || textCmp(a, b), capacity);
+  const basesUnits = placeGroup(bases, (a, b) => Number(a.type !== "base") - Number(b.type !== "base") || textCmp(a, b), capacity);
+  const colorUnits = placeGroup(colors, colorCmp, capacity * 2);
+
   const groups: UnitEntry[][] = [
-    placeGroup(tops, (a, b) => Number(a.type !== "top") - Number(b.type !== "top") || textCmp(a, b)),
-    placeGroup(bases, (a, b) => Number(a.type !== "base") - Number(b.type !== "base") || textCmp(a, b)),
-    placeGroup(warm, (a, b) => cmpKeys(colorKey(a, "warm"), colorKey(b, "warm")) || textCmp(a, b)),
-    placeGroup(cool, (a, b) => cmpKeys(colorKey(a, "cool"), colorKey(b, "cool")) || textCmp(a, b)),
+    topsUnits,
+    basesUnits,
+    colorUnits.slice(0, capacity),
+    colorUnits.slice(capacity),
   ];
 
   const where = new Map<string, SlotRef>();
@@ -192,11 +169,11 @@ export function computeOrganizer(polishes: Polish[], settings: Settings): Organi
   return { layers, loose, looseKeys, where };
 }
 
-/** Docelowa warstwa dla pojedynczego lakieru (bez balansowania) */
+/** Docelowa warstwa dla pojedynczego lakieru */
 export function preferredLayer(p: Polish): number {
   if (p.type === "top") return 0;
   if (p.type === "base") return 1;
-  return warmth(p) > 0 ? 2 : 3;
+  return 2;
 }
 
 /** Odtwarza widok z zapisanego (fizycznie ułożonego) układu */
@@ -261,21 +238,65 @@ export function placeNewIntoSaved(
   view.where.forEach((ref, key) => (slots[key] = ref));
   for (const key of view.looseKeys) slots[key] = { layer: -1, index: 0 };
 
+  const capacity = settings.rows * settings.cols;
+  const totalColorCap = capacity * 2;
+
   for (let i = 0; i < view.unplaced.length; i++) {
     const p = view.unplaced[i];
     const key = view.unplacedKeys[i];
     const pref = preferredLayer(p);
-    const order = pref >= 2 ? [pref, pref === 2 ? 3 : 2] : [pref, pref === 0 ? 1 : 0];
     let done = false;
-    for (const layer of order) {
-      const free = view.layers[layer].slots.findIndex((s) => s === null);
-      if (free >= 0) {
-        view.layers[layer].slots[free] = p;
-        slots[key] = { layer, index: free };
+
+    if (pref < 2) {
+      const order = [pref, pref === 0 ? 1 : 0];
+      for (const layer of order) {
+        const free = view.layers[layer].slots.findIndex((s) => s === null);
+        if (free >= 0) {
+          view.layers[layer].slots[free] = p;
+          slots[key] = { layer, index: free };
+          done = true;
+          break;
+        }
+      }
+    } else {
+      let target: number | null = null;
+      let lastOccupied = -1;
+      const freePositions: number[] = [];
+
+      for (let pos = 0; pos < totalColorCap; pos++) {
+        const layer = 2 + Math.floor(pos / capacity);
+        const index = pos % capacity;
+        const existing = view.layers[layer].slots[index];
+        if (!existing) {
+          freePositions.push(pos);
+        } else {
+          lastOccupied = pos;
+          if (target === null && colorCmp(p, existing) < 0) {
+            target = pos;
+          }
+        }
+      }
+
+      if (freePositions.length > 0) {
+        const desired = target !== null ? target : lastOccupied >= 0 ? lastOccupied + 1 : 0;
+        let bestPos = freePositions[0];
+        let bestDist = Math.abs(bestPos - desired);
+        for (let j = 1; j < freePositions.length; j++) {
+          const candidate = freePositions[j];
+          const dist = Math.abs(candidate - desired);
+          if (dist < bestDist) {
+            bestPos = candidate;
+            bestDist = dist;
+          }
+        }
+        const layer = 2 + Math.floor(bestPos / capacity);
+        const index = bestPos % capacity;
+        view.layers[layer].slots[index] = p;
+        slots[key] = { layer, index };
         done = true;
-        break;
       }
     }
+
     if (!done) slots[key] = { layer: -1, index: 0 };
   }
   return { ...saved, slots };

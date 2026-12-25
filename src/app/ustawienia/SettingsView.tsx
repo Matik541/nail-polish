@@ -1,10 +1,19 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { requestSync } from "@/lib/auto-sync";
 import { createBackup, downloadBlob, readBackup } from "@/lib/backup";
 import { mergeMany, replaceAll, saveLayout, saveSettings, useStore } from "@/lib/store";
-import { fetchServerStatus, pullFromServer, pushToServer, syncWithServer, type ServerStatus } from "@/lib/sync";
-import { DEFAULT_SETTINGS, type Settings } from "@/lib/types";
+import {
+  fetchServerStatus,
+  getSyncToken,
+  pullFromServer,
+  pushToServer,
+  setSyncToken,
+  syncWithServer,
+  type ServerStatus,
+} from "@/lib/sync";
+import { normalizeSettings, type Settings } from "@/lib/types";
 
 const inputCls = "w-full rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-base outline-none focus:border-rose-400";
 
@@ -18,6 +27,7 @@ export function SettingsView() {
   const [usage, setUsage] = useState<string>();
   const [persisted, setPersisted] = useState<boolean>();
   const fileRef = useRef<HTMLInputElement>(null);
+  const tokenRef = useRef<HTMLInputElement>(null);
   const importMode = useRef<"merge" | "replace">("merge");
 
   const [prevSettings, setPrevSettings] = useState(settings);
@@ -25,6 +35,11 @@ export function SettingsView() {
     setPrevSettings(settings);
     setDraft(settings);
   }
+  useEffect(() => {
+    if (tokenRef.current) {
+      tokenRef.current.value = getSyncToken();
+    }
+  }, []);
   useEffect(() => {
     navigator.storage?.estimate?.().then((e) => setUsage(`${((e.usage ?? 0) / 1024 / 1024).toFixed(1)} MB`));
     navigator.storage?.persisted?.().then(setPersisted);
@@ -37,14 +52,24 @@ export function SettingsView() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [lastSyncAt]);
 
   if (!loaded) return <p className="py-20 text-center text-stone-400">Wczytywanie…</p>;
 
   const syncInput = { polishes, settings, settingsUpdatedAt, layout, layoutUpdatedAt, deleted };
+  const canSync = !!serverStatus && serverStatus.online && !serverStatus.unauthorized;
+  const serverHasData = canSync && serverStatus.exists;
 
   async function refreshStatus() {
     setServerStatus(await fetchServerStatus());
+  }
+
+  async function handleSaveToken() {
+    const value = tokenRef.current?.value.trim() ?? "";
+    setSyncToken(value);
+    await refreshStatus();
+    void requestSync("manual");
+    setMsg(value ? "✅ Zapisano hasło synchronizacji." : "Wyczyszczono hasło synchronizacji.");
   }
 
   async function handleSync() {
@@ -67,7 +92,7 @@ export function SettingsView() {
   }
 
   async function handlePush() {
-    if (serverStatus?.online && serverStatus.exists) {
+    if (serverHasData) {
       if (!confirm("Nadpisać dane na serwerze danymi z tego urządzenia?")) return;
     }
     setBusy(true);
@@ -124,7 +149,7 @@ export function SettingsView() {
       const data = await readBackup(file);
       if (mode === "replace") {
         await replaceAll(data.polishes);
-        if (data.settings) saveSettings({ ...DEFAULT_SETTINGS, ...data.settings });
+        if (data.settings) saveSettings(normalizeSettings(data.settings));
         saveLayout(data.layout ?? null);
       } else {
         await mergeMany(data.polishes);
@@ -157,34 +182,59 @@ export function SettingsView() {
         <div className="space-y-1 text-sm text-stone-600">
           {!serverStatus && <p>Sprawdzanie połączenia z serwerem…</p>}
           {serverStatus && !serverStatus.online && <p>🔴 Brak połączenia z serwerem (tryb offline)</p>}
-          {serverStatus?.online && serverStatus.exists && (
+          {serverStatus?.online && serverStatus.unauthorized && (
+            <p className="text-amber-800">🔒 Serwer wymaga hasła synchronizacji – wpisz je poniżej.</p>
+          )}
+          {canSync && serverStatus.exists && (
             <p>
-              🟢 Serwer dostępny · na serwerze: <b>{serverStatus.count}</b> lakierów
+              🟢 Serwer dostępny
+              {serverStatus.storage ? ` (${serverStatus.storage === "postgres" ? "baza w chmurze" : "folder data/"})` : ""}
+              {" · "}na serwerze: <b>{serverStatus.count}</b> lakierów
               {serverStatus.updatedAt ? ` (zapis: ${fmtDate(serverStatus.updatedAt)})` : ""}
             </p>
           )}
-          {serverStatus?.online && !serverStatus.exists && <p>🟢 Serwer dostępny · brak danych na serwerze</p>}
+          {canSync && !serverStatus.exists && (
+            <p>
+              🟢 Serwer dostępny
+              {serverStatus.storage ? ` (${serverStatus.storage === "postgres" ? "baza w chmurze" : "folder data/"})` : ""}
+              {" · "}brak danych na serwerze
+            </p>
+          )}
           {lastSyncAt && <p className="text-xs text-stone-500">Ostatnia synchronizacja: {fmtDate(lastSyncAt)}</p>}
+        </div>
+        <div className="space-y-1.5">
+          <label className="label" htmlFor="sync-token-input">
+            Hasło synchronizacji
+          </label>
+          <div className="flex gap-2">
+            <input
+              id="sync-token-input"
+              ref={tokenRef}
+              type="password"
+              autoComplete="off"
+              placeholder="Wpisz hasło (SYNC_TOKEN)"
+              className={inputCls}
+            />
+            <button type="button" className="btn-secondary shrink-0" disabled={busy} onClick={handleSaveToken}>
+              Zapisz hasło
+            </button>
+          </div>
         </div>
         {progress && <p className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-800">⏳ {progress}</p>}
         <div className="flex flex-wrap gap-2">
-          <button className="btn-primary" disabled={busy || serverStatus?.online === false} onClick={handleSync}>
+          <button className="btn-primary" disabled={busy || !canSync} onClick={handleSync}>
             🔄 Synchronizuj
           </button>
-          <button className="btn-secondary" disabled={busy || serverStatus?.online === false} onClick={handlePush}>
+          <button className="btn-secondary" disabled={busy || !canSync} onClick={handlePush}>
             ⬆️ Zrzuć na serwer
           </button>
-          <button
-            className="btn-secondary"
-            disabled={busy || !serverStatus?.online || !serverStatus.exists}
-            onClick={handlePull}
-          >
+          <button className="btn-secondary" disabled={busy || !serverHasData} onClick={handlePull}>
             ⬇️ Pobierz z serwera
           </button>
         </div>
         <p className="text-xs text-stone-500">
-          Dane i zdjęcia zapisują się na serwerze w folderze <code className="rounded bg-stone-100 px-1">data/</code>. Aby
-          zsynchronizować telefon z PC, otwórz tę samą stronę po Wi-Fi i kliknij „Synchronizuj” na obu urządzeniach.
+          Synchronizacja działa automatycznie: przy każdym otwarciu aplikacji, po odzyskaniu internetu, po powrocie do karty
+          i kilka sekund po każdej zmianie. Przyciski poniżej pozwalają ją wymusić.
         </p>
       </section>
 
@@ -219,6 +269,9 @@ export function SettingsView() {
             </div>
           ))}
         </div>
+        <p className="text-xs text-stone-500">
+          Warstwy 3 i 4 tworzą jedną ciągłą paletę kolorów – gradient przechodzi z warstwy 3 prosto do warstwy 4.
+        </p>
         {gridChanged && layout && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">Zmiana siatki usunie zapisany układ (trzeba będzie ułożyć od nowa).</p>}
         <div className="flex flex-wrap gap-2">
           <button
